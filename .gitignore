@@ -1,0 +1,18 @@
+/docs
+
+claude.md
+
+# Entorno local y datos generados
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+datalake/
+.DS_Store
+
+# Material de trabajo, no forma parte de la entrega
+.claude/
+PROGRESO.md
+
+# Apuntes personales
+estudio/
