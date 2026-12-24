@@ -1,6 +1,4 @@
-/docs
 
-claude.md
 
 # Entorno local y datos generados
 .venv/
@@ -13,6 +11,8 @@ datalake/
 # Material de trabajo, no forma parte de la entrega
 .claude/
 PROGRESO.md
+/docs
+claude.md
 
 # Apuntes personales
 estudio/

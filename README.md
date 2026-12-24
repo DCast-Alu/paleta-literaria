@@ -6,7 +6,7 @@ Por ejemplo, al encontrar «ojos negros» en una novela se anota la palabra *ojo
 
 Es una práctica individual de Big Data.
 
-> **Estado actual:** solo está montado el entorno (Spark, Kafka y PostgreSQL). El funcionamiento que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
+> **Estado actual:** están montados el entorno (Spark, Kafka y PostgreSQL) y la tabla de tracking. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
 
 ## Cómo funcionará
 
@@ -39,7 +39,34 @@ La tabla DBO de Kafka tendrá **una sola fila**, porque solo representa el últi
 
 ### Tracking
 
-Una tabla en PostgreSQL, común a todos los procesos, registrará cada ejecución: identificador y fecha de carga, capa y paso, filas, tamaño e instantes de inicio y fin.
+Una tabla en PostgreSQL, común a todos los procesos, registra cada ejecución: identificador y fecha de carga, capa, paso y fuente, filas, tamaño, instantes de inicio y fin, estado (`en_curso`, `ok` o `error`) y mensaje de error.
+
+La fila se abre al empezar el proceso, como `en_curso`, y se cierra al terminar, también si falla o se interrumpe con Ctrl+C. Las horas las pone el reloj de PostgreSQL (en el contenedor, en UTC).
+
+La tabla se crea una vez, con los servicios arrancados (repetirlo no borra nada):
+
+```bash
+source entorno.sh
+python src/tracking.py
+```
+
+Un proceso la usa así (con `src/` en la ruta de importación, como ocurre al ejecutar un programa de esa carpeta):
+
+```python
+from tracking import registrar_carga
+
+with registrar_carga(layer="dbo", step="ingest_txt", source="libros") as carga:
+    # ... trabajo del proceso; carga.id_carga ya está disponible
+    carga.rows = 3
+    carga.size_bytes = 1024
+```
+
+Para consultar las últimas ejecuciones (usuario y base de datos son los de `.env`):
+
+```bash
+docker compose exec postgres psql -U paleta -d paleta \
+  -c "SELECT * FROM tracking ORDER BY id_carga DESC LIMIT 10"
+```
 
 ## Fuente de datos
 
@@ -63,7 +90,7 @@ Libros en español de dominio público en formato TXT, obtenidos de [Project Gut
 | Fase | Contenido | Estado |
 |---|---|---|
 | F0 | Entorno: Docker, topic de Kafka y dependencias | Hecho |
-| F1 | Tabla de tracking | Pendiente |
+| F1 | Tabla de tracking | Hecho |
 | F2 | Carga de los TXT a DBO | Pendiente |
 | F3 | Comparativa TXT / Parquet | Pendiente |
 | F4 | De Kafka a DBO | Pendiente |
@@ -103,7 +130,7 @@ Si el puerto 5432 o el 9092 están ocupados, cambia los puertos en `.env` antes 
 ```bash
 docker compose ps -a      # kafka y postgres "healthy"; kafka-init "Exited (0)"
 source entorno.sh         # activa .venv, define JAVA_HOME y carga .env (bash o zsh)
-pytest -v                 # prueba Spark, Kafka y PostgreSQL
+pytest -v                 # prueba Spark, Kafka, PostgreSQL y el tracking
 ```
 
 `kafka-init` solo crea el topic y termina; que aparezca parado es lo correcto. Los servicios pueden tardar unos segundos en estar `healthy`. kafka-python muestra bastantes avisos `DeprecationWarning` durante las pruebas; no afectan al resultado.
@@ -124,6 +151,13 @@ docker compose down       # los datos se conservan en volúmenes de Docker
 ├── entorno.sh            # prepara la terminal (source entorno.sh)
 ├── .env.example          # configuración de ejemplo (se copia a .env)
 ├── .gitignore
+├── pytest.ini            # para que las pruebas importen desde src/
+├── sql/
+│   └── 01_tracking.sql   # definición de la tabla de tracking
+├── src/
+│   ├── conexion.py       # conexión a PostgreSQL
+│   └── tracking.py       # registro de cada ejecución
 └── tests/
-    └── test_entorno.py   # pruebas del entorno
+    ├── test_entorno.py   # pruebas del entorno
+    └── test_tracking.py  # pruebas del tracking
 ```
