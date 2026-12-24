@@ -21,8 +21,9 @@ FICHERO_SQL = Path(__file__).resolve().parent.parent / "sql" / "01_tracking.sql"
 class Carga:
     """Datos de una ejecución. El proceso rellena rows y size_bytes."""
 
-    def __init__(self, id_carga):
+    def __init__(self, id_carga, load_date=None):
         self.id_carga = id_carga
+        self.load_date = load_date  # la pone PostgreSQL, no el reloj local
         self.rows = None
         self.size_bytes = None
 
@@ -50,17 +51,16 @@ def crear_tabla():
 
 
 def _abrir(layer, step, source):
-    """Inserta la fila 'en_curso' y devuelve su id_carga."""
+    """Inserta la fila 'en_curso' y devuelve (id_carga, load_date)."""
     # clock_timestamp() da la hora del reloj de PostgreSQL en ese instante
-    fila = _ejecutar(
+    return _ejecutar(
         """
         INSERT INTO tracking (load_date, layer, step, source, start_date, status)
         VALUES (clock_timestamp()::date, %s, %s, %s, clock_timestamp(), 'en_curso')
-        RETURNING id_carga
+        RETURNING id_carga, load_date
         """,
         (layer, step, source),
     )
-    return fila[0]
 
 
 def _cerrar(carga, status, error_msg=None):
@@ -82,7 +82,7 @@ def registrar_carga(layer, step, source):
 
     Mientras el proceso trabaja no queda ninguna conexión abierta.
     """
-    carga = Carga(_abrir(layer, step, source))
+    carga = Carga(*_abrir(layer, step, source))
     try:
         yield carga
     # BaseException incluye también Ctrl+C (KeyboardInterrupt)

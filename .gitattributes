@@ -1,0 +1,2 @@
+# Los libros se guardan tal cual: git no debe tocar sus saltos de línea
+data/source/txt/** -text

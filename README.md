@@ -6,19 +6,21 @@ Por ejemplo, al encontrar «ojos negros» en una novela se anota la palabra *ojo
 
 Es una práctica individual de Big Data.
 
-> **Estado actual:** están montados el entorno (Spark, Kafka y PostgreSQL) y la tabla de tracking. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
+> **Estado actual:** están hechos el entorno (Spark, Kafka y PostgreSQL), la tabla de tracking y la carga de los libros a Parquet. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
 
 ## Cómo funcionará
 
 Habrá dos vías de entrada que comparten el mismo detector de colores:
 
-- **Libros (batch):** ficheros TXT, que Spark leerá y guardará en Parquet.
+- **Libros (batch):** ficheros TXT, que Spark lee y guarda en Parquet.
 - **Frases (streaming):** un productor enviará frases a Kafka y un consumidor las guardará en PostgreSQL.
 
 ```mermaid
 flowchart LR
-    subgraph previsto["Diseño previsto"]
+    subgraph hecho["Hecho"]
         T["Libros TXT"] --> S["Spark"] --> D[("DBO: Parquet")]
+    end
+    subgraph previsto["Diseño previsto"]
         P["Frases (productor)"] --> K["Kafka"] --> C["Consumidor"] --> PG[("DBO: PostgreSQL<br/>una sola fila")]
         D --> STG[("Staging: Parquet<br/>detector de colores")]
         PG --> STG
@@ -28,8 +30,21 @@ flowchart LR
 
 ### Capas
 
-- **DBO:** el dato tal y como llega. Los libros se guardarán en Parquet, organizados por fuente y fecha de carga. No se transforman para conservar siempre una copia fiel del original, desde la que poder rehacer los pasos siguientes.
+- **DBO:** el dato tal y como llega. Los libros se guardan en Parquet, organizados por fuente y fecha de carga. No se transforman para conservar siempre una copia fiel del original, desde la que poder rehacer los pasos siguientes.
 - **Staging:** aquí se aplicarán las reglas: limpiar el texto (por ejemplo, la cabecera y la licencia de Project Gutenberg), separarlo en frases y detectar los colores. Convierte texto no estructurado en filas con libro, género, palabra, color y frase.
+
+### Carga de los libros
+
+```bash
+source entorno.sh
+python src/ingest_txt.py
+```
+
+Lee `data/source/txt/<genero>/*.txt` y escribe en `datalake/dbo/txt/fuente=libros/fecha_carga=AAAA-MM-DD/`, con una fila por libro y tres columnas: `genero` (la carpeta), `fichero` y `texto` (el contenido exacto, con sus saltos de línea).
+
+- Repetir la carga el mismo día la sustituye; las de otros días no se tocan.
+- Antes de escribir se comprueba que hay libros y que todos son UTF-8 válido. Si no, la carga termina con error y se conserva la anterior.
+- `fecha_carga` es la `load_date` del tracking, que está en UTC.
 
 ### Kafka
 
@@ -70,7 +85,12 @@ docker compose exec postgres psql -U paleta -d paleta \
 
 ## Fuente de datos
 
-Libros en español de dominio público en formato TXT, obtenidos de [Project Gutenberg](https://www.gutenberg.org/), de varios géneros. La lista de libros todavía no está cerrada.
+Libros en español de dominio público en formato TXT, obtenidos de [Project Gutenberg](https://www.gutenberg.org/), de varios géneros. Se incluyen en el repositorio tal como se descargaron. La lista todavía no está cerrada; de momento hay dos:
+
+| eBook | Libro | Autor | Género |
+|---|---|---|---|
+| [17340](https://www.gutenberg.org/ebooks/17340) | *Marianela* | Benito Pérez Galdós | novela |
+| [13507](https://www.gutenberg.org/ebooks/13507) | *Cuentos de amor de locura y de muerte* | Horacio Quiroga | cuentos |
 
 ## Tecnologías
 
@@ -91,7 +111,7 @@ Libros en español de dominio público en formato TXT, obtenidos de [Project Gut
 |---|---|---|
 | F0 | Entorno: Docker, topic de Kafka y dependencias | Hecho |
 | F1 | Tabla de tracking | Hecho |
-| F2 | Carga de los TXT a DBO | Pendiente |
+| F2 | Carga de los TXT a DBO | Hecho |
 | F3 | Comparativa TXT / Parquet | Pendiente |
 | F4 | De Kafka a DBO | Pendiente |
 | F5 | Staging y detector de colores | Pendiente |
@@ -130,7 +150,7 @@ Si el puerto 5432 o el 9092 están ocupados, cambia los puertos en `.env` antes 
 ```bash
 docker compose ps -a      # kafka y postgres "healthy"; kafka-init "Exited (0)"
 source entorno.sh         # activa .venv, define JAVA_HOME y carga .env (bash o zsh)
-pytest -v                 # prueba Spark, Kafka, PostgreSQL y el tracking
+pytest -v                 # prueba el entorno, el tracking y la carga de libros
 ```
 
 `kafka-init` solo crea el topic y termina; que aparezca parado es lo correcto. Los servicios pueden tardar unos segundos en estar `healthy`. kafka-python muestra bastantes avisos `DeprecationWarning` durante las pruebas; no afectan al resultado.
@@ -151,13 +171,17 @@ docker compose down       # los datos se conservan en volúmenes de Docker
 ├── entorno.sh            # prepara la terminal (source entorno.sh)
 ├── .env.example          # configuración de ejemplo (se copia a .env)
 ├── .gitignore
+├── .gitattributes        # evita que git cambie los saltos de línea de los libros
 ├── pytest.ini            # para que las pruebas importen desde src/
+├── data/source/txt/      # libros originales, una carpeta por género
 ├── sql/
 │   └── 01_tracking.sql   # definición de la tabla de tracking
 ├── src/
 │   ├── conexion.py       # conexión a PostgreSQL
+│   ├── ingest_txt.py     # carga de los libros a Parquet
 │   └── tracking.py       # registro de cada ejecución
 └── tests/
     ├── test_entorno.py   # pruebas del entorno
+    ├── test_ingest_txt.py # pruebas de la carga de libros
     └── test_tracking.py  # pruebas del tracking
 ```
