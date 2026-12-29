@@ -43,7 +43,8 @@ python src/ingest_txt.py
 Lee `data/source/txt/<genero>/*.txt` y escribe en `datalake/dbo/txt/fuente=libros/fecha_carga=AAAA-MM-DD/`, con una fila por libro y tres columnas: `genero` (la carpeta), `fichero` y `texto` (el contenido exacto, con sus saltos de línea).
 
 - Repetir la carga el mismo día la sustituye; las de otros días no se tocan.
-- Antes de escribir se comprueba que hay libros y que todos son UTF-8 válido. Si no, la carga termina con error y se conserva la anterior.
+- Antes de escribir se comprueba que hay libros y que ninguno está vacío, fuera de su carpeta de género o en otra codificación que no sea UTF-8.
+- Se escribe en una carpeta temporal, que sustituye a la anterior solo cuando están todos los libros. Si algo falla, se conserva la carga anterior.
 - `fecha_carga` es la `load_date` del tracking, que está en UTC.
 
 ### Kafka
@@ -56,7 +57,7 @@ La tabla DBO de Kafka tendrá **una sola fila**, porque solo representa el últi
 
 Una tabla en PostgreSQL, común a todos los procesos, registra cada ejecución: identificador y fecha de carga, capa, paso y fuente, filas, tamaño, instantes de inicio y fin, estado (`en_curso`, `ok` o `error`) y mensaje de error.
 
-La fila se abre al empezar el proceso, como `en_curso`, y se cierra al terminar, también si falla o se interrumpe con Ctrl+C. Las horas las pone el reloj de PostgreSQL (en el contenedor, en UTC).
+La fila se abre al empezar el proceso, como `en_curso`, y se cierra al terminar, también si falla o se interrumpe con Ctrl+C. Si el proceso muere de golpe y no puede cerrarla, la siguiente ejecución del mismo proceso la marca como `error`. Las horas las pone el reloj de PostgreSQL (en el contenedor, en UTC).
 
 La tabla se crea una vez, con los servicios arrancados (repetirlo no borra nada):
 
@@ -85,12 +86,45 @@ docker compose exec postgres psql -U paleta -d paleta \
 
 ## Fuente de datos
 
-Libros en español de dominio público en formato TXT, obtenidos de [Project Gutenberg](https://www.gutenberg.org/), de varios géneros. Se incluyen en el repositorio tal como se descargaron. La lista todavía no está cerrada; de momento hay dos:
+Libros en español en formato TXT, obtenidos de [Project Gutenberg](https://www.gutenberg.org/). La lista está en `data/source/catalogo.csv`: 20 libros de cuatro géneros, unas 830.000 palabras.
 
-| eBook | Libro | Autor | Género |
+El repositorio incluye dos como muestra, *Marianela* y *Cuentos de amor de locura y de muerte*, tal como se descargaron. El resto se descargará con un script (previsto).
+
+| Género | eBook | Libro | Autor |
 |---|---|---|---|
-| [17340](https://www.gutenberg.org/ebooks/17340) | *Marianela* | Benito Pérez Galdós | novela |
-| [13507](https://www.gutenberg.org/ebooks/13507) | *Cuentos de amor de locura y de muerte* | Horacio Quiroga | cuentos |
+| Novela | [17340](https://www.gutenberg.org/ebooks/17340) | *Marianela* | Benito Pérez Galdós |
+| Novela | [18005](https://www.gutenberg.org/ebooks/18005) | *Los pazos de Ulloa* | Emilia Pardo Bazán |
+| Novela | [14944](https://www.gutenberg.org/ebooks/14944) | *La barraca* | Vicente Blasco Ibáñez |
+| Novela | [17223](https://www.gutenberg.org/ebooks/17223) | *Pepita Jiménez* | Juan Valera |
+| Novela | [46182](https://www.gutenberg.org/ebooks/46182) | *Sonata de otoño; Sonata de invierno* | Ramón del Valle-Inclán |
+| Cuentos | [13507](https://www.gutenberg.org/ebooks/13507) | *Cuentos de amor de locura y de muerte* | Horacio Quiroga |
+| Cuentos | [55514](https://www.gutenberg.org/ebooks/55514) | *Cuentos de amor* | Emilia Pardo Bazán |
+| Cuentos | [75814](https://www.gutenberg.org/ebooks/75814) | *En tranvía* | Emilia Pardo Bazán |
+| Cuentos | [62361](https://www.gutenberg.org/ebooks/62361) | *El Señor y los demás son cuentos* | Leopoldo Alas «Clarín» |
+| Cuentos | [27736](https://www.gutenberg.org/ebooks/27736) | *La condenada* | Vicente Blasco Ibáñez |
+| Poesía | [72665](https://www.gutenberg.org/ebooks/72665) | *Romancero gitano* | Federico García Lorca |
+| Poesía | [75703](https://www.gutenberg.org/ebooks/75703) | *Libro de poemas* | Federico García Lorca |
+| Poesía | [68525](https://www.gutenberg.org/ebooks/68525) | *Poesías completas* | Antonio Machado |
+| Poesía | [47650](https://www.gutenberg.org/ebooks/47650) | *Prosas profanas* | Rubén Darío |
+| Poesía | [50341](https://www.gutenberg.org/ebooks/50341) | *Cantos de vida y esperanza* | Rubén Darío |
+| Poesía | [70984](https://www.gutenberg.org/ebooks/70984) | *En las orillas del Sar* | Rosalía de Castro |
+| Terror | [46196](https://www.gutenberg.org/ebooks/46196) | *Cuentos clásicos del Norte, primera serie* | Edgar Allan Poe (traducción) |
+| Terror | [62627](https://www.gutenberg.org/ebooks/62627) | *El caso extraño del Doctor Jekyll* | Robert Louis Stevenson (traducción) |
+| Terror | [65689](https://www.gutenberg.org/ebooks/65689) | *Las fuerzas extrañas* | Leopoldo Lugones |
+| Terror | [29799](https://www.gutenberg.org/ebooks/29799) | *Los espectros* | Leonid Andréyev (traducción) |
+
+### Criterios de selección
+
+- **El género se asigna por libro**, no por relato o poema. Por eso no está *Azul...*, de Rubén Darío, que mezcla cuentos y poemas.
+- **Ningún libro debe dominar su género.** *La Regenta* tiene más palabras que las cinco novelas elegidas juntas.
+- **Derechos:** estar en Project Gutenberg significa que el libro es de dominio público en Estados Unidos; en otros países hay que comprobarlo. Se han evitado autores que podrían conservar derechos en España, como Pío Baroja. Los de los traductores no se han comprobado.
+
+### Limitaciones del corpus
+
+- Los géneros tienen tamaños distintos (la poesía, unas 104.000 palabras; la novela, unas 294.000), así que se compararán proporciones y no recuentos.
+- Tres de los cuatro libros de terror son traducciones: sus colores dependen también de quien tradujo.
+- La frontera entre géneros no es exacta. Varios cuentos de Quiroga son de terror, y no todos los relatos de *Los espectros* lo son.
+- Son 20 libros: los resultados describen este corpus, no toda la literatura en español.
 
 ## Tecnologías
 
@@ -155,6 +189,8 @@ pytest -v                 # prueba el entorno, el tracking y la carga de libros
 
 `kafka-init` solo crea el topic y termina; que aparezca parado es lo correcto. Los servicios pueden tardar unos segundos en estar `healthy`. kafka-python muestra bastantes avisos `DeprecationWarning` durante las pruebas; no afectan al resultado.
 
+Las pruebas de tolerancia a fallos de cada fase están en [CALIDAD.md](CALIDAD.md).
+
 ## Parada
 
 ```bash
@@ -166,6 +202,7 @@ docker compose down       # los datos se conservan en volúmenes de Docker
 ```
 .
 ├── README.md
+├── CALIDAD.md            # fallos provocados, resultados y lo que no se cubre
 ├── docker-compose.yml    # Kafka, creación del topic y PostgreSQL
 ├── requirements.txt      # dependencias de Python
 ├── entorno.sh            # prepara la terminal (source entorno.sh)
@@ -173,7 +210,9 @@ docker compose down       # los datos se conservan en volúmenes de Docker
 ├── .gitignore
 ├── .gitattributes        # evita que git cambie los saltos de línea de los libros
 ├── pytest.ini            # para que las pruebas importen desde src/
-├── data/source/txt/      # libros originales, una carpeta por género
+├── data/source/
+│   ├── catalogo.csv      # lista de libros: eBook, género, fichero, título, autor y traductor
+│   └── txt/              # libros originales, una carpeta por género
 ├── sql/
 │   └── 01_tracking.sql   # definición de la tabla de tracking
 ├── src/

@@ -4,14 +4,18 @@ Antes de ejecutarlas:  docker compose up -d  y  source entorno.sh
 Todo se escribe en carpetas temporales y cada prueba borra al terminar solo
 las filas de tracking que ha creado.
 """
+import shutil
 from datetime import date
+from pathlib import Path
 
+import psycopg2
 import pyarrow.parquet as pq
 import pytest
+from pyspark.sql import DataFrameWriter
 
 import tracking
 from conexion import conectar
-from ingest_txt import ingerir_txt
+from ingest_txt import _recuperar, ingerir_txt
 
 # En bytes para controlar exactamente los saltos de línea y el BOM
 LIBROS = {
@@ -140,3 +144,122 @@ def test_carpeta_sin_libros(creadas, tmp_path):
 
     assert leer_tracking(creadas[-1])["status"] == "error"
     assert not (tmp_path / "salida").exists()
+
+
+def comprobar_que_sigue_la_carga_previa(salida, destino):
+    assert leer_parquet(destino) == esperado()
+    assert list(salida.iterdir()) == [destino]  # no quedan carpetas temporales
+
+
+def test_fallo_al_escribir_conserva_la_carga_previa(creadas, carpetas, monkeypatch):
+    entrada, salida = carpetas
+    _, destino = ingerir_txt(entrada, salida)
+    escribir = DataFrameWriter.parquet
+
+    def escribir_sin_permiso(self, ruta):
+        # Fallo real de Spark: el libro deja de poder leerse a mitad de la carga
+        (entrada / "novela" / "uno.txt").chmod(0)
+        escribir(self, ruta)
+
+    monkeypatch.setattr(DataFrameWriter, "parquet", escribir_sin_permiso)
+    with pytest.raises(Exception, match="FAILED_READ_FILE"):
+        ingerir_txt(entrada, salida)
+
+    assert leer_tracking(creadas[-1])["status"] == "error"
+    comprobar_que_sigue_la_carga_previa(salida, destino)
+
+
+def test_parquet_incompleto_no_sustituye_la_carga_previa(creadas, carpetas, monkeypatch):
+    entrada, salida = carpetas
+    _, destino = ingerir_txt(entrada, salida)
+    escribir = DataFrameWriter.parquet
+
+    def escribir_y_perder(self, ruta):
+        escribir(self, ruta)
+        # Como si otra ejecución simultánea borrara la carpeta temporal
+        _recuperar(salida)
+
+    monkeypatch.setattr(DataFrameWriter, "parquet", escribir_y_perder)
+    with pytest.raises(RuntimeError, match="no contiene los libros"):
+        ingerir_txt(entrada, salida)
+
+    comprobar_que_sigue_la_carga_previa(salida, destino)
+
+
+def test_fallo_al_renombrar_restaura_la_carga_previa(creadas, carpetas, monkeypatch):
+    entrada, salida = carpetas
+    _, destino = ingerir_txt(entrada, salida)
+    renombrar = Path.rename
+
+    def renombrar_roto(self, nombre):
+        if self.name.startswith("_nueva_"):
+            raise OSError("fallo al renombrar")
+        return renombrar(self, nombre)
+
+    monkeypatch.setattr(Path, "rename", renombrar_roto)
+    with pytest.raises(OSError, match="fallo al renombrar"):
+        ingerir_txt(entrada, salida)
+
+    comprobar_que_sigue_la_carga_previa(salida, destino)
+
+
+def test_recupera_tras_un_corte_entre_renombrados(creadas, carpetas):
+    entrada, salida = carpetas
+    _, destino = ingerir_txt(entrada, salida)
+    # Estado que deja un kill -9 entre los dos renombrados
+    destino.rename(salida / f"_anterior_{destino.name.split('=')[1]}")
+    shutil.copytree(entrada, salida / "_nueva_a_medias")
+    # La siguiente ejecución falla: la carga anterior tiene que volver igualmente
+    (entrada / "novela" / "malo.txt").write_bytes(b"\xff")
+    with pytest.raises(ValueError):
+        ingerir_txt(entrada, salida)
+
+    comprobar_que_sigue_la_carga_previa(salida, destino)
+
+
+@pytest.mark.parametrize(
+    "fichero, contenido, mensaje",
+    [
+        ("novela/vacio.txt", b"", "está vacío"),
+        ("suelto.txt", b"a", "no está en"),
+        ("novela/sub/hondo.txt", b"a", "no está en"),
+        ("novela/_borrador.txt", b"a", "empezar por"),
+    ],
+)
+def test_ningun_libro_se_omite_en_silencio(creadas, carpetas, fichero, contenido, mensaje):
+    entrada, salida = carpetas
+    ruta = entrada / fichero
+    ruta.parent.mkdir(exist_ok=True)
+    ruta.write_bytes(contenido)
+
+    with pytest.raises(ValueError, match=mensaje):
+        ingerir_txt(entrada, salida)
+
+    assert leer_tracking(creadas[-1])["status"] == "error"
+    assert not salida.exists()
+
+
+def test_nombres_con_comodines_y_mayusculas(creadas, tmp_path):
+    # Sin escapar, "a[1]" leería "a1" y "g[1]" leería "g1"
+    nombres = [
+        "g1/a1.txt", "g[1]/a1.txt", "g1/a[1].txt", "g1/{b,c}.txt",
+        "g1/d*?.txt", "g1/e\\f.txt", "g1/MAYUS.TXT",
+    ]
+    entrada = tmp_path / "txt [x]"
+    for nombre in nombres:
+        (entrada / nombre).parent.mkdir(parents=True, exist_ok=True)
+        (entrada / nombre).write_bytes(nombre.encode())
+
+    carga, destino = ingerir_txt(entrada, tmp_path / "salida [y]")
+
+    filas = pq.read_table(destino).to_pylist()
+    assert carga.rows == len(filas) == len(nombres)
+    assert {f"{f['genero']}/{f['fichero']}": f["texto"] for f in filas} == {n: n for n in nombres}
+
+
+def test_sin_postgres_no_se_escribe_nada(carpetas, monkeypatch):
+    entrada, salida = carpetas
+    monkeypatch.setenv("POSTGRES_PORT", "1")  # puerto en el que no hay nadie
+    with pytest.raises(psycopg2.OperationalError):
+        ingerir_txt(entrada, salida)
+    assert not salida.exists()

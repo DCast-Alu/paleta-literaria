@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS tracking (
     rows        BIGINT,                 -- filas o líneas procesadas
     size_bytes  BIGINT,                 -- tamaño en bytes
     start_date  TIMESTAMPTZ NOT NULL,   -- cuándo empezó
-    end_date    TIMESTAMPTZ,            -- cuándo terminó (vacío mientras corre)
+    end_date    TIMESTAMPTZ,            -- cuándo terminó (vacío mientras corre o si se cortó de golpe)
     status      TEXT        NOT NULL CHECK (status IN ('en_curso', 'ok', 'error')),
     error_msg   TEXT                    -- solo si terminó con error
 );

@@ -113,6 +113,36 @@ def test_fallo_al_cerrar_no_oculta_el_error(creadas, monkeypatch, capsys):
     assert "base de datos caída" in capsys.readouterr().err
 
 
+def test_marca_como_error_las_interrumpidas(creadas):
+    # Filas que dejaría un proceso muerto de golpe: una de este paso y otra de otro
+    cortada, _ = tracking._abrir("prueba", "cortada", "pytest")
+    ajena, _ = tracking._abrir("prueba", "ajena", "pytest")
+    creadas += [cortada, ajena]
+
+    with abrir("cortada") as carga:
+        creadas.append(carga.id_carga)
+        fila = leer_fila(cortada)
+        assert fila["status"] == "error"
+        assert fila["error_msg"].startswith("Interrumpida")
+        assert fila["end_date"] is None
+        assert leer_fila(carga.id_carga)["status"] == "en_curso"
+
+    assert leer_fila(carga.id_carga)["status"] == "ok"
+    assert leer_fila(ajena)["status"] == "en_curso"
+
+
+def test_si_la_marcada_seguia_viva_termina_en_ok(creadas):
+    with abrir("paralela") as primera:
+        creadas.append(primera.id_carga)
+        with abrir("paralela") as segunda:
+            creadas.append(segunda.id_carga)
+        assert leer_fila(primera.id_carga)["status"] == "error"
+
+    fila = leer_fila(primera.id_carga)
+    assert (fila["status"], fila["error_msg"]) == ("ok", None)
+    assert fila["end_date"] is not None
+
+
 def test_sin_variables_de_entorno(monkeypatch):
     monkeypatch.delenv("POSTGRES_HOST", raising=False)
     with pytest.raises(RuntimeError, match="source entorno.sh"):

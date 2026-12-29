@@ -50,6 +50,23 @@ def crear_tabla():
     _ejecutar(FICHERO_SQL.read_text(encoding="utf-8"))
 
 
+def _marcar_interrumpidas(layer, step, source):
+    """Pasa a 'error' las cargas de este proceso que se quedaron 'en_curso'.
+
+    Ocurre si el proceso murió de golpe y no pudo cerrar su registro. Si en
+    realidad seguía trabajando en paralelo, al terminar pondrá su estado real.
+    """
+    # end_date se deja vacío: no se sabe cuándo se cortó
+    _ejecutar(
+        """
+        UPDATE tracking
+        SET status = 'error', error_msg = 'Interrumpida: no llegó a cerrar su registro'
+        WHERE status = 'en_curso' AND layer = %s AND step = %s AND source = %s
+        """,
+        (layer, step, source),
+    )
+
+
 def _abrir(layer, step, source):
     """Inserta la fila 'en_curso' y devuelve (id_carga, load_date)."""
     # clock_timestamp() da la hora del reloj de PostgreSQL en ese instante
@@ -82,6 +99,7 @@ def registrar_carga(layer, step, source):
 
     Mientras el proceso trabaja no queda ninguna conexión abierta.
     """
+    _marcar_interrumpidas(layer, step, source)
     carga = Carga(*_abrir(layer, step, source))
     try:
         yield carga
