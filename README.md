@@ -6,7 +6,7 @@ Por ejemplo, al encontrar «ojos negros» en una novela se anota la palabra *ojo
 
 Es una práctica individual de Big Data.
 
-> **Estado actual:** están hechos el entorno (Spark, Kafka y PostgreSQL), la tabla de tracking y la carga de los libros a Parquet. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
+> **Estado actual:** están hechos el entorno (Spark, Kafka y PostgreSQL), la tabla de tracking, la descarga de los libros y su carga a Parquet. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
 
 ## Cómo funcionará
 
@@ -33,6 +33,20 @@ flowchart LR
 - **DBO:** el dato tal y como llega. Los libros se guardan en Parquet, organizados por fuente y fecha de carga. No se transforman para conservar siempre una copia fiel del original, desde la que poder rehacer los pasos siguientes.
 - **Staging:** aquí se aplicarán las reglas: limpiar el texto (por ejemplo, la cabecera y la licencia de Project Gutenberg), separarlo en frases y detectar los colores. Convierte texto no estructurado en filas con libro, género, palabra, color y frase.
 
+### Descarga de los libros
+
+```bash
+source entorno.sh
+python src/descargar_libros.py
+```
+
+Lee `data/source/catalogo.csv` y descarga de Project Gutenberg solo los libros que falten, de uno en uno y con pausas. No necesita Kafka ni PostgreSQL.
+
+- Un libro solo se guarda si es UTF-8, tiene las marcas de inicio y fin de Gutenberg, está en español y su número de eBook, título, autor y traductor (si consta) son los esperados.
+- Se guarda tal como llega, sin transformar.
+- Los que ya están no se vuelven a descargar, pero se validan. Si uno no es válido, se avisa y no se sobrescribe.
+- Si un libro falla, sigue con los demás y termina con error. Si Gutenberg rechaza el acceso, deja de hacer peticiones.
+
 ### Carga de los libros
 
 ```bash
@@ -42,6 +56,7 @@ python src/ingest_txt.py
 
 Lee `data/source/txt/<genero>/*.txt` y escribe en `datalake/dbo/txt/fuente=libros/fecha_carga=AAAA-MM-DD/`, con una fila por libro y tres columnas: `genero` (la carpeta), `fichero` y `texto` (el contenido exacto, con sus saltos de línea).
 
+- Carga los libros que haya en la carpeta: no comprueba que estén todos los del catálogo. Antes hay que ejecutar la descarga y que termine sin errores.
 - Repetir la carga el mismo día la sustituye; las de otros días no se tocan.
 - Antes de escribir se comprueba que hay libros y que ninguno está vacío, fuera de su carpeta de género o en otra codificación que no sea UTF-8.
 - Se escribe en una carpeta temporal, que sustituye a la anterior solo cuando están todos los libros. Si algo falla, se conserva la carga anterior.
@@ -88,7 +103,9 @@ docker compose exec postgres psql -U paleta -d paleta \
 
 Libros en español en formato TXT, obtenidos de [Project Gutenberg](https://www.gutenberg.org/). La lista está en `data/source/catalogo.csv`: 20 libros de cuatro géneros, unas 830.000 palabras.
 
-El repositorio incluye dos como muestra, *Marianela* y *Cuentos de amor de locura y de muerte*, tal como se descargaron. El resto se descargará con un script (previsto).
+El repositorio incluye dos como muestra, *Marianela* y *Cuentos de amor de locura y de muerte*, tal como se descargaron. Los otros 18 se obtienen con `src/descargar_libros.py` y no se guardan en git.
+
+En el catálogo, `titulo_gutenberg` y `autor_gutenberg` solo se rellenan cuando Gutenberg usa otro nombre (por ejemplo, con subtítulo). Sirven para comprobar la descarga; `titulo` y `autor` son los nombres propios del proyecto.
 
 | Género | eBook | Libro | Autor |
 |---|---|---|---|
@@ -145,7 +162,7 @@ El repositorio incluye dos como muestra, *Marianela* y *Cuentos de amor de locur
 |---|---|---|
 | F0 | Entorno: Docker, topic de Kafka y dependencias | Hecho |
 | F1 | Tabla de tracking | Hecho |
-| F2 | Carga de los TXT a DBO | Hecho |
+| F2 | Descarga de los libros y carga de los TXT a DBO | Hecho |
 | F3 | Comparativa TXT / Parquet | Pendiente |
 | F4 | De Kafka a DBO | Pendiente |
 | F5 | Staging y detector de colores | Pendiente |
@@ -175,6 +192,10 @@ cp .env.example .env
 
 # 4. Kafka y PostgreSQL (el topic se crea solo)
 docker compose up -d
+
+# 5. Libros que faltan (unos 2 minutos)
+source entorno.sh
+python src/descargar_libros.py
 ```
 
 Si el puerto 5432 o el 9092 están ocupados, cambia los puertos en `.env` antes del paso 4.
@@ -184,7 +205,7 @@ Si el puerto 5432 o el 9092 están ocupados, cambia los puertos en `.env` antes 
 ```bash
 docker compose ps -a      # kafka y postgres "healthy"; kafka-init "Exited (0)"
 source entorno.sh         # activa .venv, define JAVA_HOME y carga .env (bash o zsh)
-pytest -v                 # prueba el entorno, el tracking y la carga de libros
+pytest -v                 # prueba el entorno, el tracking, la descarga y la carga de libros
 ```
 
 `kafka-init` solo crea el topic y termina; que aparezca parado es lo correcto. Los servicios pueden tardar unos segundos en estar `healthy`. kafka-python muestra bastantes avisos `DeprecationWarning` durante las pruebas; no afectan al resultado.
@@ -211,15 +232,17 @@ docker compose down       # los datos se conservan en volúmenes de Docker
 ├── .gitattributes        # evita que git cambie los saltos de línea de los libros
 ├── pytest.ini            # para que las pruebas importen desde src/
 ├── data/source/
-│   ├── catalogo.csv      # lista de libros: eBook, género, fichero, título, autor y traductor
+│   ├── catalogo.csv      # lista de los 20 libros
 │   └── txt/              # libros originales, una carpeta por género
 ├── sql/
 │   └── 01_tracking.sql   # definición de la tabla de tracking
 ├── src/
 │   ├── conexion.py       # conexión a PostgreSQL
+│   ├── descargar_libros.py # descarga de los libros que falten
 │   ├── ingest_txt.py     # carga de los libros a Parquet
 │   └── tracking.py       # registro de cada ejecución
 └── tests/
+    ├── test_descargar_libros.py # pruebas de la descarga
     ├── test_entorno.py   # pruebas del entorno
     ├── test_ingest_txt.py # pruebas de la carga de libros
     └── test_tracking.py  # pruebas del tracking

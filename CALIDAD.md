@@ -42,3 +42,34 @@ Con los dos libros de muestra: 2 filas, sin nulos, vacíos ni duplicados, texto 
 - No hay bloqueo entre cargas simultáneas. No han fallado al probarlas, pero no está garantizado. Mientras coinciden, la primera aparece como `error`; al terminar pone su estado real.
 - Durante un instante, al sustituir una carga por otra, la carpeta del día no existe.
 - No se ha probado con el disco lleno ni con un corte de luz.
+
+## Descarga de los libros (30-12-2026)
+
+**Resultado:** los 20 libros del catálogo están descargados y validados. Pasan las 68 pruebas del proyecto, 41 de ellas de la descarga.
+
+En la primera ejecución se rechazaron 8 libros porque Gutenberg usa otro título o autor (subtítulos, «condesa de Emilia Pardo Bazán»...). No se relajó la comprobación: el nombre de Gutenberg se anotó en dos columnas nuevas del catálogo.
+
+### Casos probados
+
+| Caso | Resultado | Prueba automática |
+|---|---|---|
+| Libro que no es el esperado: cada libro real comparado con los datos de los otros 19 | Rechazados los 380 cruces | No, manual (con libros de prueba, sí) |
+| Los 20 libros cortados a la mitad, vacíos, en latin-1 o sustituidos por una página HTML | Rechazados todos | No, manual (con libros de prueba, casi todos) |
+| Libros cortados al 94 % | Rechazados 10. En los otros 10 el corte cae en la licencia, tras la marca de fin: la obra está entera | No, manual |
+| Conexión cortada a mitad | Se reintenta; no se guarda nada | Sí |
+| Error 404 | No se reintenta; siguen los demás libros | Sí |
+| Error 503 | Se reintenta con espera | Sí |
+| Gutenberg rechaza el acceso (403, o 429 repetido) | No se hacen más peticiones | Sí |
+| Fallo o Ctrl+C al guardar | No quedan ficheros a medias | Sí |
+| Proceso matado con `kill -9` al guardar | Queda un temporal `.part`, pero ningún `.txt` a medias | No, manual |
+| Libro ya presente pero no válido | Error; no se sobrescribe | Sí |
+| Segunda ejecución con los 20 libros | Ninguna petición a la red | No, manual (con libros de prueba, sí) |
+| Carga de los 20 libros descargados, en una carpeta temporal | 20 filas idénticas byte a byte a los TXT | No, manual |
+
+### Lo que no se cubre
+
+- Los temporales `.part` que deja un `kill -9` no se borran solos. Ni git ni la carga los tienen en cuenta.
+- No está pensado para dos descargas a la vez.
+- No se revisan los errores de escaneado del texto.
+- Si Gutenberg cambia el título o el autor de un libro, su descarga dará error hasta actualizar el catálogo.
+- La carga a Parquet no compara con el catálogo: si faltan libros, no avisa.

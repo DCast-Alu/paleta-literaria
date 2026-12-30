@@ -16,3 +16,9 @@ claude.md
 
 # Apuntes personales
 estudio/
+
+# Libros descargados con src/descargar_libros.py; solo los 2 de muestra van en git
+data/source/txt/*/*.txt
+data/source/txt/*/.descarga_*.part
+!data/source/txt/novela/marianela.txt
+!data/source/txt/cuentos/cuentos_de_amor_de_locura_y_de_muerte.txt
