@@ -111,7 +111,7 @@ def medir(ids, step, operacion, filas, tamano):
 
 
 def vuelta(spark, df, carpeta, formatos, originales, ids):
-    """Una repetición: las tres operaciones con los tres formatos, en ese orden."""
+    """Una repetición: las tres operaciones con todos los formatos, en ese orden."""
     rutas = {formato: carpeta / formato for formato in formatos}
     libros_genero = sum(genero == GENERO for genero, _ in originales)
 
