@@ -134,3 +134,54 @@ En la primera ejecución se rechazaron 8 libros porque Gutenberg usa otro títul
 - El consumidor no se reinicia solo: si termina con error, hay que arrancarlo a mano.
 - No se ha probado con dos consumidores a la vez. Con una sola partición, solo trabajaría uno.
 - No se ha medido cuántos mensajes por segundo admite. Cada uno abre varias conexiones a PostgreSQL: suficiente para frases escritas a mano, no para un volumen grande.
+
+## F5 · Detector, staging de los libros y buscador (02-01-2027)
+
+**Resultado:** cinco defectos corregidos. Pasan las 168 pruebas del proyecto. La carga real tiene 1.778 filas de los 20 libros, sin nulos.
+
+### Defectos encontrados y corregidos
+
+| Defecto | Antes | Ahora |
+|---|---|---|
+| Buscar *rosa*, *violeta* o *castaño* como cosa | Siempre salía vacío: el detector no guardaba un color como palabra | «Rosa blanca» se guarda como *rosa* en blanco; *rosa* tiene 20 casos |
+| Apellido Pardo contado como color | 34 de las 69 filas de *pardo* eran el apellido | «Pardo» con mayúscula se descarta, salvo al empezar una frase. Se quitaron esas 34 filas y ninguna más |
+| *Rosa*, *violeta* y *castaño* confundidos con la flor, el árbol o un nombre | «Frescas rosas» o «gritaba Rosa» contaban como color | Solo son color con la cosa justo delante |
+| «Conchas de color rosa» | Se guardaba *color* | Se guarda *conchas* |
+| Verbos pegados al color | «Jaulas doradas animan» guardaba también *animan* | Palabra y color tienen que concordar en número |
+
+### Casos probados
+
+| Caso | Resultado | Prueba automática |
+|---|---|---|
+| Texto de recuento conocido | Coincide exactamente | Sí |
+| 50 frases iguales | 50 hallazgos | Sí, sin pasar por Kafka |
+| Comparación con un recuento previo hecho con otro programa | Con las primeras reglas, antes de las mejoras, estaban sus 2.128 pares. Solo se añaden los 24 de *rosa* y *violeta* como cosa y los de *rubio* y *castaño*, que no se contaban | No, manual |
+| Fallo al escribir, o faltan filas | Carga anterior intacta; tracking en `error` | Sí |
+| Proceso matado con `kill -9` al escribir | Carga anterior intacta; la siguiente ejecución limpia los restos y carga bien | No, manual |
+| Libro sin las marcas de Gutenberg | Error que lo nombra; no se escribe nada | Sí |
+| Repetir la carga del mismo día | La sustituye: mismas filas y mismo tamaño | Sí, y también con la carga real |
+| Corrección que no encaja, con datos vacíos o con otras columnas | Error; no se escribe nada | Sí |
+| Buscar sin staging, sin resultados o con un término no válido | Mensaje claro | Sí |
+
+### Calidad de los resultados
+
+Al revisar 15 frases de *rosa*, solo una era claramente correcta: el resto eran flores, nombres o la palabra «color». Se cambiaron las reglas y se leyeron todas las filas, no una muestra:
+
+| Paso | Filas |
+|---|---|
+| Detector inicial, con el filtro de Pardo | 2.252 |
+| Con las reglas nuevas (número, «color», *rosa*, *violeta* y *castaño*) | 2.041 |
+| Tras quitar 263 a mano | 1.778 |
+
+- Antes de la revisión sobraban, por tanto, unas 470 filas: más del 20 %.
+- *Rosa* pasa de 135 filas a 33; *violeta*, a 14, y *castaño*, a 7.
+- La carga real coincide fila a fila con la lista revisada.
+- La revisión la hizo una IA leyendo cada pareja con unas pocas palabras de contexto. Puede quedar algún error.
+
+### Lo que no se cubre
+
+- No se ha medido cuántos pares se pierden por usar solo la palabra pegada.
+- Las reglas nuevas pierden algún caso bueno, como «senos rosas», «repis azul» o «rayas verde y rosa».
+- Siguen contando las portadas, índices y anuncios de los propios libros, como «El gato negro» en un índice.
+- Un libro nuevo no tiene correcciones: habría que leer sus filas.
+- No se ha probado con un volumen mayor que los 20 libros.
