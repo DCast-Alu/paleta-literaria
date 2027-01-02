@@ -6,7 +6,7 @@ Por ejemplo, al encontrar «ojos negros» en una novela se anota la palabra *ojo
 
 Es una práctica individual de Big Data.
 
-> **Estado actual:** están hechos el entorno (Spark, Kafka y PostgreSQL), la tabla de tracking, la descarga de los libros y su carga a Parquet. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
+> **Estado actual:** están hechos el entorno (Spark, Kafka y PostgreSQL), la tabla de tracking, la descarga de los libros, su carga a Parquet y la comparativa entre TXT y Parquet. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
 
 ## Cómo funcionará
 
@@ -57,10 +57,45 @@ python src/ingest_txt.py
 Lee `data/source/txt/<genero>/*.txt` y escribe en `datalake/dbo/txt/fuente=libros/fecha_carga=AAAA-MM-DD/`, con una fila por libro y tres columnas: `genero` (la carpeta), `fichero` y `texto` (el contenido exacto, con sus saltos de línea).
 
 - Carga los libros que haya en la carpeta: no comprueba que estén todos los del catálogo. Antes hay que ejecutar la descarga y que termine sin errores.
+- Se guarda en un solo fichero Parquet con compresión `zstd`. El motivo está en [Decisiones](#decisiones-y-por-qué).
 - Repetir la carga el mismo día la sustituye; las de otros días no se tocan.
 - Antes de escribir se comprueba que hay libros y que ninguno está vacío, fuera de su carpeta de género o en otra codificación que no sea UTF-8.
 - Se escribe en una carpeta temporal, que sustituye a la anterior solo cuando están todos los libros. Si algo falla, se conserva la carga anterior.
 - `fecha_carga` es la `load_date` del tracking, que está en UTC.
+
+### Comparativa de TXT y Parquet
+
+```bash
+source entorno.sh
+python src/comparativa.py
+```
+
+Escribe y lee los libros en seis formatos y registra cada medida en `tracking`, de donde sale la tabla final. Tarda unos 17 segundos y trabaja en una carpeta temporal: no toca la carga de DBO.
+
+Resultado del 31-12-2026 con los 20 libros (mediana de 6 repeticiones):
+
+| Formato | Tamaño (bytes) | Frente al TXT | Escribir | Leer todo | Leer solo poesía |
+|---|---|---|---|---|---|
+| TXT | 5.626.157 | 100 % | 0,124 s | 0,024 s | 0,025 s |
+| Parquet único, `snappy` | 3.564.549 | 63 % | 0,073 s | 0,047 s | 0,048 s |
+| **Parquet único, `zstd`** (elegido) | **1.989.462** | **35 %** | 0,078 s | 0,047 s | 0,053 s |
+| Parquet único, `gzip` | 2.174.110 | 39 % | 0,232 s | 0,049 s | 0,049 s |
+| Parquet por género, `snappy` | 3.578.341 | 64 % | 0,111 s | 0,049 s | 0,045 s |
+| Parquet por género, `zstd` | 2.154.301 | 38 % | 0,116 s | 0,044 s | 0,045 s |
+
+- **Tamaño:** `zstd` ocupa un 44 % menos que `snappy`, la compresión que Spark usa por defecto.
+- **Escritura:** el fichero único es el más rápido, salvo con `gzip`. `zstd` tarda unos 5 ms más que `snappy`.
+- **Lectura:** el TXT se lee antes. La explicación probable es que, con tan pocos datos, no compensa el trabajo de abrir y descomprimir Parquet.
+- **Leer un solo género:** particionado, basta con abrir los ficheros de ese género (297.425 bytes con `zstd`), pero con este corpus apenas cambia el tiempo.
+
+Cómo se mide:
+
+- Antes de medir, los libros se dejan en memoria y se hace una vuelta de calentamiento. No se cuenta el arranque de Spark ni la lectura del origen.
+- En cada repetición empieza un formato distinto, para no favorecer a ninguno.
+- En cada vuelta se comprueba que el texto recuperado es idéntico al original.
+- El TXT ocupa 20 bytes más que los originales: Spark añade un salto de línea a cada libro.
+
+Los tiempos son de un solo equipo, incluyen unos 5 ms del propio registro y los ficheros recién escritos probablemente se leen de la memoria del sistema. Sirven para decidir con este corpus, no para volúmenes grandes.
 
 ### Kafka
 
@@ -143,6 +178,26 @@ En el catálogo, `titulo_gutenberg` y `autor_gutenberg` solo se rellenan cuando 
 - La frontera entre géneros no es exacta. Varios cuentos de Quiroga son de terror, y no todos los relatos de *Los espectros* lo son.
 - Son 20 libros: los resultados describen este corpus, no toda la literatura en español.
 
+## Decisiones y por qué
+
+El criterio es que el proyecto sea fiable y ligero, y que cada decisión tenga un motivo, aunque la opción elegida cueste algo más de trabajo.
+
+| Decisión | Alternativa | Por qué | Límite |
+|---|---|---|---|
+| DBO en un solo fichero Parquet por carga | Particionar por género, o lo que reparta Spark (9 ficheros) | Ocupa menos, se escribe antes y es más fácil de comprobar. El género ya es una columna | Lo escribe una sola tarea: con muchos GB habría que repartirlo |
+| Compresión `zstd` | `snappy` o `gzip` | Es la que menos ocupa de las tres, y se lee en un tiempo similar. No pierde datos ni necesita instalar nada | Solo se ha probado su nivel por defecto |
+| DBO sin transformar | Limpiar el texto al cargarlo | Si una regla falla, se corrige y se rehace desde el original | Guarda también la cabecera y la licencia de Gutenberg |
+| Una fila por libro | Una fila por línea | Conserva el orden y el contenido exactos | Cada libro tiene que caber en memoria |
+| Escribir aparte y sustituir al final | Sobrescribir directamente | Un fallo a mitad no borra la carga anterior | Mientras escribe, ocupa el doble |
+| Detener la carga ante un fichero dudoso | Saltarlo y seguir | Un error visible es mejor que un resultado incompleto | Un solo fichero malo para toda la carga |
+| Tracking en PostgreSQL, común a todo | Un fichero de log por proceso | Se consulta con SQL; de ahí sale la comparativa | Sin PostgreSQL no se puede cargar |
+| Dos libros en git y 18 por descarga | Incluir los 20 | El repositorio pesa poco y aun así trae una muestra | Los otros 18 dependen de que Gutenberg esté disponible |
+| Validar cada libro al descargarlo | Confiar en la descarga | Evita guardar un libro equivocado o cortado | Si Gutenberg cambia un título, hay que actualizar el catálogo |
+| Género asignado por libro | Por relato o poema | Es sencillo y se puede revisar a mano | No recoge los libros que mezclan géneros |
+| Kafka y PostgreSQL en Docker | Instalarlos en el equipo | Se reproducen igual en otro ordenador | Hay que tener Docker arrancado |
+
+Los motivos de la selección de libros están en [Criterios de selección](#criterios-de-selección).
+
 ## Tecnologías
 
 | Tecnología | Para qué se usa |
@@ -163,7 +218,7 @@ En el catálogo, `titulo_gutenberg` y `autor_gutenberg` solo se rellenan cuando 
 | F0 | Entorno: Docker, topic de Kafka y dependencias | Hecho |
 | F1 | Tabla de tracking | Hecho |
 | F2 | Descarga de los libros y carga de los TXT a DBO | Hecho |
-| F3 | Comparativa TXT / Parquet | Pendiente |
+| F3 | Comparativa TXT / Parquet | Hecho |
 | F4 | De Kafka a DBO | Pendiente |
 | F5 | Staging y detector de colores | Pendiente |
 | F6 | Resultados y gráficas | Pendiente |
@@ -205,7 +260,7 @@ Si el puerto 5432 o el 9092 están ocupados, cambia los puertos en `.env` antes 
 ```bash
 docker compose ps -a      # kafka y postgres "healthy"; kafka-init "Exited (0)"
 source entorno.sh         # activa .venv, define JAVA_HOME y carga .env (bash o zsh)
-pytest -v                 # prueba el entorno, el tracking, la descarga y la carga de libros
+pytest -v                 # prueba el entorno, el tracking, la descarga, la carga y la comparativa
 ```
 
 `kafka-init` solo crea el topic y termina; que aparezca parado es lo correcto. Los servicios pueden tardar unos segundos en estar `healthy`. kafka-python muestra bastantes avisos `DeprecationWarning` durante las pruebas; no afectan al resultado.
@@ -237,11 +292,13 @@ docker compose down       # los datos se conservan en volúmenes de Docker
 ├── sql/
 │   └── 01_tracking.sql   # definición de la tabla de tracking
 ├── src/
+│   ├── comparativa.py    # compara TXT y Parquet
 │   ├── conexion.py       # conexión a PostgreSQL
 │   ├── descargar_libros.py # descarga de los libros que falten
 │   ├── ingest_txt.py     # carga de los libros a Parquet
 │   └── tracking.py       # registro de cada ejecución
 └── tests/
+    ├── test_comparativa.py # pruebas de la comparativa
     ├── test_descargar_libros.py # pruebas de la descarga
     ├── test_entorno.py   # pruebas del entorno
     ├── test_ingest_txt.py # pruebas de la carga de libros

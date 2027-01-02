@@ -73,3 +73,29 @@ En la primera ejecución se rechazaron 8 libros porque Gutenberg usa otro títul
 - No se revisan los errores de escaneado del texto.
 - Si Gutenberg cambia el título o el autor de un libro, su descarga dará error hasta actualizar el catálogo.
 - La carga a Parquet no compara con el catálogo: si faltan libros, no avisa.
+
+## F3 · Comparativa de TXT y Parquet (31-12-2026)
+
+**Resultado:** sin defectos. Pasan las 77 pruebas del proyecto, 8 de ellas de la comparativa y una nueva de la carga. DBO pasa a un solo fichero con `zstd`.
+
+### Casos probados
+
+| Caso | Resultado | Prueba automática |
+|---|---|---|
+| Texto recuperado en los seis formatos | Idéntico a los 20 originales en todas las vueltas | Sí, y también en cada ejecución |
+| Texto alterado a propósito en cada formato | Se detecta y la comparativa se detiene | Sí |
+| Compresión y número de ficheros reales | Los esperados en cada formato | Sí |
+| Medidas de otra ejecución en `tracking` | No entran en la tabla | Sí |
+| Fallo durante una medida | Queda como `error`; no quedan temporales | Sí |
+| Ctrl+C a mitad | Igual que el anterior | No, manual (con la versión de tres formatos) |
+| Proceso matado con `kill -9` | Queda una carpeta temporal del sistema y una fila `en_curso`, que pasa a `error` al repetir esa medida | No, manual (con la versión de tres formatos) |
+| Repetir la comparativa | Dos ejecuciones con los seis formatos: mismos tamaños y mismas conclusiones | No, manual |
+| Carga real con `zstd` | 1 fichero, 20 filas idénticas byte a byte a los TXT; la carga del 24-12, intacta | No, manual (con libros de prueba, sí) |
+
+### Lo que no se cubre
+
+- Los tiempos son de un solo equipo y de 5,6 MB. No se ha medido con volúmenes grandes ni sin la caché del sistema.
+- Cada medida incluye unos 5 ms del registro en PostgreSQL. Pesa sobre todo en las lecturas, que duran entre 25 y 50 ms.
+- No se han probado otros niveles de `zstd`.
+- La carga del 24-12 sigue en `snappy` y en dos ficheros. Se lee igual, porque cada fichero Parquet indica su compresión.
+- La carpeta temporal que deja un `kill -9` no la borra el programa.

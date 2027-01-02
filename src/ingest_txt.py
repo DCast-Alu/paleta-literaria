@@ -97,6 +97,17 @@ def _nombre_en_ruta(posicion):
     return F.url_decode(F.regexp_replace(trozo, r"\+", "%2B"))
 
 
+def leer_libros(spark, libros):
+    """DataFrame con una fila por libro: genero, fichero y texto sin tocar."""
+    # wholetext: el fichero entero en una fila, con sus saltos de línea
+    textos = spark.read.text([_sin_comodines(l) for l in libros], wholetext=True)
+    return textos.select(
+        _nombre_en_ruta(-2).alias("genero"),
+        _nombre_en_ruta(-1).alias("fichero"),
+        F.col("value").alias("texto"),
+    )
+
+
 def ingerir_txt(entrada=ENTRADA, salida=SALIDA):
     """Guarda los libros en salida/fecha_carga=AAAA-MM-DD, una fila por libro.
 
@@ -115,14 +126,11 @@ def ingerir_txt(entrada=ENTRADA, salida=SALIDA):
         try:
             spark = SparkSession.builder.master("local[*]").appName("ingest_txt").getOrCreate()
             try:
-                # wholetext: el fichero entero en una fila, con sus saltos de línea
-                textos = spark.read.text([_sin_comodines(l) for l in libros], wholetext=True)
-                df = textos.select(
-                    _nombre_en_ruta(-2).alias("genero"),
-                    _nombre_en_ruta(-1).alias("fichero"),
-                    F.col("value").alias("texto"),
-                )
-                df.write.parquet(str(nueva))
+                # Un solo fichero: para este volumen basta (con muchos GB habría
+                # que repartirlo en varios). zstd: ocupa menos que snappy, la
+                # compresión por defecto (se mide en comparativa.py)
+                df = leer_libros(spark, libros).coalesce(1)
+                df.write.option("compression", "zstd").parquet(str(nueva))
             finally:
                 spark.stop()
 

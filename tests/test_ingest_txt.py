@@ -97,6 +97,21 @@ def test_texto_identico_y_tracking(creadas, carpetas):
     assert destino == salida / f"fecha_carga={fila['load_date']}"
 
 
+def test_un_solo_fichero_en_zstd(creadas, carpetas):
+    entrada, salida = carpetas
+    _, destino = ingerir_txt(entrada, salida)
+
+    partes = list(destino.glob("*.parquet"))
+    assert len(partes) == 1
+    datos = pq.ParquetFile(partes[0]).metadata
+    compresiones = {
+        datos.row_group(g).column(c).compression
+        for g in range(datos.num_row_groups)
+        for c in range(datos.num_columns)
+    }
+    assert compresiones == {"ZSTD"}
+
+
 def test_fecha_carga_sale_de_tracking(creadas, carpetas, monkeypatch):
     # Se finge una fecha en la base de datos: la carpeta debe usar esa y no la local
     abrir = tracking._abrir
