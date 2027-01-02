@@ -6,22 +6,22 @@ Por ejemplo, al encontrar «ojos negros» en una novela se anota la palabra *ojo
 
 Es una práctica individual de Big Data.
 
-> **Estado actual:** están hechos el entorno (Spark, Kafka y PostgreSQL), la tabla de tracking, la descarga de los libros, su carga a Parquet y la comparativa entre TXT y Parquet. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
+> **Estado actual:** están hechos el entorno (Spark, Kafka y PostgreSQL), la tabla de tracking, la descarga de los libros, su carga a Parquet, la comparativa entre TXT y Parquet y el paso de las frases de Kafka a PostgreSQL. El resto de lo que se describe a continuación es el **diseño previsto**, todavía sin implementar. Ver [Estado](#estado).
 
 ## Cómo funcionará
 
-Habrá dos vías de entrada que comparten el mismo detector de colores:
+Hay dos vías de entrada, que compartirán el mismo detector de colores:
 
 - **Libros (batch):** ficheros TXT, que Spark lee y guarda en Parquet.
-- **Frases (streaming):** un productor enviará frases a Kafka y un consumidor las guardará en PostgreSQL.
+- **Frases (streaming):** un productor envía frases a Kafka y un consumidor guarda la última en PostgreSQL.
 
 ```mermaid
 flowchart LR
     subgraph hecho["Hecho"]
         T["Libros TXT"] --> S["Spark"] --> D[("DBO: Parquet")]
+        P["Frases (productor)"] --> K["Kafka"] --> C["Consumidor"] --> PG[("DBO: PostgreSQL<br/>una sola fila")]
     end
     subgraph previsto["Diseño previsto"]
-        P["Frases (productor)"] --> K["Kafka"] --> C["Consumidor"] --> PG[("DBO: PostgreSQL<br/>una sola fila")]
         D --> STG[("Staging: Parquet<br/>detector de colores")]
         PG --> STG
         STG --> R["Paleta por palabra y género"]
@@ -30,7 +30,7 @@ flowchart LR
 
 ### Capas
 
-- **DBO:** el dato tal y como llega. Los libros se guardan en Parquet, organizados por fuente y fecha de carga. No se transforman para conservar siempre una copia fiel del original, desde la que poder rehacer los pasos siguientes.
+- **DBO:** el dato tal y como llega. Los libros se guardan en Parquet, organizados por fuente y fecha de carga; de las frases, PostgreSQL guarda solo la última. No se transforman para conservar siempre una copia fiel del original, desde la que poder rehacer los pasos siguientes.
 - **Staging:** aquí se aplicarán las reglas: limpiar el texto (por ejemplo, la cabecera y la licencia de Project Gutenberg), separarlo en frases y detectar los colores. Convierte texto no estructurado en filas con libro, género, palabra, color y frase.
 
 ### Descarga de los libros
@@ -97,11 +97,36 @@ Cómo se mide:
 
 Los tiempos son de un solo equipo, incluyen unos 5 ms del propio registro y los ficheros recién escritos probablemente se leen de la memoria del sistema. Sirven para decidir con este corpus, no para volúmenes grandes.
 
-### Kafka
+### Frases por Kafka
 
-Kafka servirá para **validar el detector con recuentos conocidos**: si se envía 50 veces una frase con «mar azul», el recuento debe dar 50.
+En una terminal, el consumidor, que escucha hasta que se pulsa Ctrl+C:
 
-La tabla DBO de Kafka tendrá **una sola fila**, porque solo representa el último mensaje recibido: cada mensaje nuevo sustituirá al anterior (`TRUNCATE` + `INSERT`). Cada mensaje pasará después a staging, donde se irán acumulando.
+```bash
+source entorno.sh
+python src/consumer.py
+```
+
+En otra, el productor:
+
+```bash
+source entorno.sh
+python src/producer.py                            # pide frases por consola
+python src/producer.py "El mar azul" --veces 50   # repite una frase
+```
+
+La tabla `kafka_dbo` tiene **una sola fila**, el último mensaje recibido: cada mensaje sustituye al anterior (`TRUNCATE` + `INSERT` en la misma transacción). Guarda el texto sin cambios, su topic, partición y offset, y la hora de llegada. Para verla:
+
+```bash
+docker compose exec postgres psql -U paleta -d paleta -c "SELECT * FROM kafka_dbo"
+```
+
+- Cada mensaje es una carga en `tracking`, con su tamaño en bytes.
+- El consumidor confirma un mensaje a Kafka solo después de guardarlo. Si se corta antes, lo vuelve a recibir al arrancar.
+- Si falla PostgreSQL o Kafka, el consumidor termina con un error. Al arrancarlo de nuevo, sigue por donde iba.
+- Tras un corte brusco (`kill -9`), el siguiente arranque tarda unos 10 segundos en retomar los mensajes: es lo que espera Kafka para dar por perdido al anterior.
+- No se guardan los mensajes vacíos, los de más de 8.000 caracteres, los que no son UTF-8 ni los que tienen el carácter NUL. El productor no los envía; si llegan por otra vía, el consumidor los anota como `error` en `tracking` y sigue.
+
+Está previsto que cada mensaje pase después a staging, donde se irán acumulando. Servirá para **validar el detector con recuentos conocidos**: si se envía 50 veces una frase con «mar azul», el recuento debe dar 50.
 
 ### Tracking
 
@@ -194,6 +219,8 @@ El criterio es que el proyecto sea fiable y ligero, y que cada decisión tenga u
 | Dos libros en git y 18 por descarga | Incluir los 20 | El repositorio pesa poco y aun así trae una muestra | Los otros 18 dependen de que Gutenberg esté disponible |
 | Validar cada libro al descargarlo | Confiar en la descarga | Evita guardar un libro equivocado o cortado | Si Gutenberg cambia un título, hay que actualizar el catálogo |
 | Género asignado por libro | Por relato o poema | Es sencillo y se puede revisar a mano | No recoge los libros que mezclan géneros |
+| Confirmar cada mensaje a Kafka después de guardarlo | Que Kafka lo confirme solo cada pocos segundos | Un corte no pierde mensajes | Un mensaje puede llegar dos veces. En DBO no importa; staging tendrá que evitar duplicados |
+| Descartar los mensajes no válidos y dejar constancia | Detener el consumidor | Si se detuviera, volvería a recibir el mismo mensaje en cada arranque y no avanzaría | El mensaje descartado no se guarda, solo el motivo |
 | Kafka y PostgreSQL en Docker | Instalarlos en el equipo | Se reproducen igual en otro ordenador | Hay que tener Docker arrancado |
 
 Los motivos de la selección de libros están en [Criterios de selección](#criterios-de-selección).
@@ -219,7 +246,7 @@ Los motivos de la selección de libros están en [Criterios de selección](#crit
 | F1 | Tabla de tracking | Hecho |
 | F2 | Descarga de los libros y carga de los TXT a DBO | Hecho |
 | F3 | Comparativa TXT / Parquet | Hecho |
-| F4 | De Kafka a DBO | Pendiente |
+| F4 | De Kafka a DBO | Hecho |
 | F5 | Staging y detector de colores | Pendiente |
 | F6 | Resultados y gráficas | Pendiente |
 
@@ -260,7 +287,7 @@ Si el puerto 5432 o el 9092 están ocupados, cambia los puertos en `.env` antes 
 ```bash
 docker compose ps -a      # kafka y postgres "healthy"; kafka-init "Exited (0)"
 source entorno.sh         # activa .venv, define JAVA_HOME y carga .env (bash o zsh)
-pytest -v                 # prueba el entorno, el tracking, la descarga, la carga y la comparativa
+pytest -v                 # prueba el entorno, el tracking, la descarga, la carga, la comparativa y Kafka
 ```
 
 `kafka-init` solo crea el topic y termina; que aparezca parado es lo correcto. Los servicios pueden tardar unos segundos en estar `healthy`. kafka-python muestra bastantes avisos `DeprecationWarning` durante las pruebas; no afectan al resultado.
@@ -290,17 +317,22 @@ docker compose down       # los datos se conservan en volúmenes de Docker
 │   ├── catalogo.csv      # lista de los 20 libros
 │   └── txt/              # libros originales, una carpeta por género
 ├── sql/
-│   └── 01_tracking.sql   # definición de la tabla de tracking
+│   ├── 01_tracking.sql   # definición de la tabla de tracking
+│   └── 02_kafka_dbo.sql  # definición de la tabla de la última frase
 ├── src/
 │   ├── comparativa.py    # compara TXT y Parquet
 │   ├── conexion.py       # conexión a PostgreSQL
+│   ├── consumer.py       # guarda en PostgreSQL la última frase
 │   ├── descargar_libros.py # descarga de los libros que falten
 │   ├── ingest_txt.py     # carga de los libros a Parquet
+│   ├── mensajes.py       # configuración y validación de las frases
+│   ├── producer.py       # envía frases a Kafka
 │   └── tracking.py       # registro de cada ejecución
 └── tests/
     ├── test_comparativa.py # pruebas de la comparativa
     ├── test_descargar_libros.py # pruebas de la descarga
     ├── test_entorno.py   # pruebas del entorno
     ├── test_ingest_txt.py # pruebas de la carga de libros
+    ├── test_kafka_dbo.py # pruebas de Kafka a PostgreSQL
     └── test_tracking.py  # pruebas del tracking
 ```

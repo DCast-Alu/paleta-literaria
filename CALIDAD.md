@@ -99,3 +99,38 @@ En la primera ejecución se rechazaron 8 libros porque Gutenberg usa otro títul
 - No se han probado otros niveles de `zstd`.
 - La carga del 24-12 sigue en `snappy` y en dos ficheros. Se lee igual, porque cada fichero Parquet indica su compresión.
 - La carpeta temporal que deja un `kill -9` no la borra el programa.
+
+## F4 · De Kafka a PostgreSQL (02-01-2027)
+
+**Resultado:** un defecto corregido. Pasan las 91 pruebas del proyecto, 14 de ellas de esta fase. Además, se enviaron 254 mensajes al topic real, con cortes a propósito: se guardaron todos y `kafka_dbo` siguió con una sola fila.
+
+### Defecto encontrado y corregido
+
+| Defecto | Antes | Ahora |
+|---|---|---|
+| Espera tras un corte brusco | El consumidor nuevo parecía colgado: Kafka esperaba hasta 45 s (valor por defecto) para dar por perdido al anterior | Espera 10 s; retomó los mensajes en 11 s |
+
+### Casos probados
+
+| Caso | Resultado | Prueba automática |
+|---|---|---|
+| Varios mensajes distintos | Una sola fila, la del último | Sí |
+| 50 repeticiones de una frase | 50 cargas `ok` en `tracking` y una fila, con el offset 49 | Sí |
+| Tildes, comillas, emoji y espacios al principio y al final | Texto idéntico | Sí |
+| Falla el `INSERT` después del `TRUNCATE` | Se conserva la fila anterior; el mensaje se procesa al rearrancar | Sí |
+| Mensaje nulo, vacío, con NUL, de más de 8.000 caracteres o que no es UTF-8 | No se guarda; queda como `error` y se sigue con el siguiente | Sí |
+| Tabla bloqueada por otra sesión | Error a los 10 s; el mensaje no se pierde | Sí |
+| Rearrancar el consumidor | No repite lo ya confirmado | Sí |
+| Topic inexistente o Kafka apagado al empezar | Error claro | Sí (con Kafka apagado, solo el productor) |
+| Ctrl+C | Salida limpia en los dos programas | Sí |
+| Consumidor matado con `kill -9` mientras llegaban mensajes, dos veces | No se perdió ninguno. El que estaba a medias quedó como `error` y se volvió a procesar | No, manual |
+| PostgreSQL apagado con el consumidor escuchando | Termina con error; al rearrancar guarda el mensaje pendiente | No, manual |
+| Kafka apagado con el consumidor escuchando | Termina con error; al rearrancar sigue por donde iba | No, manual |
+| Un mensaje que tarda 20 s en procesarse | Kafka no expulsa al consumidor ni repite el mensaje | No, manual |
+
+### Lo que no se cubre
+
+- Si el corte ocurre después de guardar y antes de confirmar, el mensaje se procesa dos veces. En DBO no cambia el resultado, pero en `tracking` aparecen dos cargas.
+- El consumidor no se reinicia solo: si termina con error, hay que arrancarlo a mano.
+- No se ha probado con dos consumidores a la vez. Con una sola partición, solo trabajaría uno.
+- No se ha medido cuántos mensajes por segundo admite. Cada uno abre varias conexiones a PostgreSQL: suficiente para frases escritas a mano, no para un volumen grande.
